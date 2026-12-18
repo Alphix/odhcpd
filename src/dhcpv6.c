@@ -484,7 +484,7 @@ static void handle_client_request(void *addr, void *data, size_t len,
 	if (iface->dns_addrs6_cnt > 0) {
 		dns_addrs6 = iface->dns_addrs6;
 		dns_addrs6_cnt = iface->dns_addrs6_cnt;
-	} else if (!odhcpd_get_interface_dns_addr6(iface, &dns_addr6)) {
+	} else if (odhcpd_get_interface_dns_addr6(iface, &dns_addr6)) {
 		dns_addrs6 = &dns_addr6;
 		dns_addrs6_cnt = 1;
 	}
@@ -494,8 +494,21 @@ static void handle_client_request(void *addr, void *data, size_t len,
 		uint16_t len;
 	} dns_hdr = { htons(DHCPV6_OPT_DNS_SERVERS), htons(dns_addrs6_cnt * sizeof(*dns_addrs6)) };
 
+	/* The local NTP server, if no NTP servers are configured */
+	struct {
+		uint16_t type;
+		uint16_t len;
+		struct in6_addr addr;
+	} local_ntp = {
+		.type = htons(NTP_SUBOPTION_SRV_ADDR),
+		.len = htons(sizeof(local_ntp.addr)),
+		.addr = IN6ADDR_ANY_INIT,
+	};
+	bool use_local_ntp = odhcpd_announce_local_ntp(iface) &&
+		odhcpd_get_interface_service_addr6(iface, &local_ntp.addr);
+
 	/* SNTP */
-	struct in6_addr *sntp_addr_ptr = iface->dhcpv6_sntp;
+	struct in6_addr *sntp_addr_ptr = use_local_ntp ? &local_ntp.addr : iface->dhcpv6_sntp;
 	size_t sntp_cnt = 0;
 	struct {
 		uint16_t type;
@@ -528,8 +541,8 @@ static void handle_client_request(void *addr, void *data, size_t len,
 	} tzdb_tz;
 
 	/* NTP */
-	uint8_t *ntp_ptr = iface->dhcpv6_ntp;
-	uint16_t ntp_len = iface->dhcpv6_ntp_len;
+	uint8_t *ntp_ptr = use_local_ntp ? (uint8_t *)&local_ntp : iface->dhcpv6_ntp;
+	uint16_t ntp_len = use_local_ntp ? sizeof(local_ntp) : iface->dhcpv6_ntp_len;
 	size_t ntp_cnt = 0;
 	struct {
 		uint16_t type;
@@ -590,13 +603,13 @@ static void handle_client_request(void *addr, void *data, size_t len,
 
 		switch (opt) {
 		case DHCPV6_OPT_SNTP_SERVERS:
-			sntp_cnt = iface->dhcpv6_sntp_cnt;
+			sntp_cnt = use_local_ntp ? 1 : iface->dhcpv6_sntp_cnt;
 			dhcpv6_sntp.type = htons(DHCPV6_OPT_SNTP_SERVERS);
 			dhcpv6_sntp.len = htons(sntp_cnt * sizeof(*sntp_addr_ptr));
 			break;
 
 		case DHCPV6_OPT_NTP_SERVERS:
-			ntp_cnt = iface->dhcpv6_ntp_cnt;
+			ntp_cnt = use_local_ntp ? 1 : iface->dhcpv6_ntp_cnt;
 			ntp.type = htons(DHCPV6_OPT_NTP_SERVERS);
 			ntp.len = htons(ntp_len);
 			break;
@@ -979,7 +992,7 @@ static void relay_server_response(uint8_t *data, size_t len)
 		size_t rewrite_cnt = iface->dns_addrs6_cnt;
 
 		if (rewrite_cnt == 0) {
-			if (odhcpd_get_interface_dns_addr6(iface, &addr))
+			if (!odhcpd_get_interface_dns_addr6(iface, &addr))
 				return; /* Unable to get interface address */
 
 			rewrite = &addr;
