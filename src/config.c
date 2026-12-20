@@ -1,3 +1,4 @@
+#include <ctype.h>
 #include <fcntl.h>
 #include <resolv.h>
 #include <signal.h>
@@ -533,28 +534,49 @@ static void set_timezone_info_from_uci(struct uci_section *s)
 		set_tz_string(blobmsg_get_string(c), &sys_conf.tzdb_tz, &sys_conf.tzdb_tz_len);
 }
 
-static uint32_t parse_leasetime(struct blob_attr *c) {
-	char *val = blobmsg_get_string(c), *endptr = NULL;
-	uint32_t time = strcmp(val, "infinite") ? (uint32_t)strtod(val, &endptr) : UINT32_MAX;
+/* Parse a time in seconds with an optional unit, or "infinite" */
+static _o_nonnull bool parse_leasetime(struct blob_attr *c, uint32_t *time)
+{
+	const char *val = blobmsg_get_string(c);
+	unsigned long long t;
+	uint32_t unit;
+	char *endptr;
 
-	if (time && endptr && endptr[0]) {
-		switch(endptr[0]) {
-			case 's': break; /* seconds */
-			case 'm': time *= 60; break; /* minutes */
-			case 'h': time *= 3600; break; /* hours */
-			case 'd': time *= 24 * 3600; break; /* days */
-			case 'w': time *= 7 * 24 * 3600; break; /* weeks */
-			default: goto err;
-		}
+	if (!strcmp(val, "infinite")) {
+		*time = UINT32_MAX;
+		return true;
 	}
 
-	if (time < 60)
-		time = 60;
+	if (!isdigit((unsigned char)*val))
+		return false;
 
-	return time;
+	t = strtoull(val, &endptr, 10);
+	switch (*endptr) {
+	case '\0':
+	case 's':
+		unit = 1;
+		break;
+	case 'm':
+		unit = 60;
+		break;
+	case 'h':
+		unit = 60 * 60;
+		break;
+	case 'd':
+		unit = 24 * 60 * 60;
+		break;
+	case 'w':
+		unit = 7 * 24 * 60 * 60;
+		break;
+	default:
+		return false;
+	}
 
-err:
-	return 0;
+	if ((*endptr && endptr[1]) || t > UINT32_MAX / unit)
+		return false;
+
+	*time = max(t * unit, 60);
+	return true;
 }
 
 static void free_lease_cfg(struct lease_cfg *lease_cfg)
@@ -752,11 +774,8 @@ int config_set_lease_cfg_from_blobmsg(struct blob_attr *ba, const char *uci_sect
 	}
 
 	if ((c = tb[LEASE_CFG_ATTR_LEASETIME])) {
-		uint32_t time = parse_leasetime(c);
-		if (time == 0)
+		if (!parse_leasetime(c, &lease_cfg->leasetime))
 			goto err;
-
-		lease_cfg->leasetime = time;
 	}
 
 	INIT_LIST_HEAD(&lease_cfg->dhcpv6_leases);
@@ -1255,31 +1274,19 @@ int config_parse_interface(void *data, size_t len, const char *name, bool overwr
 		iface->no_dynamic_dhcp = !blobmsg_get_bool(c);
 
 	if ((c = tb[IFACE_ATTR_LEASETIME])) {
-		uint32_t time = parse_leasetime(c);
-
-		if (time > 0)
-			iface->dhcp_leasetime = time;
-		else
+		if (!parse_leasetime(c, &iface->dhcp_leasetime))
 			error("Invalid %s value configured for interface '%s'",
 			      iface_attrs[IFACE_ATTR_LEASETIME].name, iface->name);
 	}
 
 	if ((c = tb[IFACE_ATTR_MAX_PREFERRED_LIFETIME])) {
-		uint32_t time = parse_leasetime(c);
-
-		if (time > 0)
-			iface->max_preferred_lifetime = time;
-		else
+		if (!parse_leasetime(c, &iface->max_preferred_lifetime))
 			error("Invalid %s value configured for interface '%s'",
 			      iface_attrs[IFACE_ATTR_MAX_PREFERRED_LIFETIME].name, iface->name);
 	}
 
 	if ((c = tb[IFACE_ATTR_MAX_VALID_LIFETIME])) {
-		uint32_t time = parse_leasetime(c);
-
-		if (time > 0)
-			iface->max_valid_lifetime = time;
-		else
+		if (!parse_leasetime(c, &iface->max_valid_lifetime))
 			error("Invalid %s value configured for interface '%s'",
 			      iface_attrs[IFACE_ATTR_MAX_VALID_LIFETIME].name, iface->name);
 	}
